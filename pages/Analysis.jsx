@@ -15,6 +15,8 @@ import {
 import MapView from '../components/MapView.jsx'
 import SunArc from '../components/SunArc.jsx'
 import NoteModal from '../components/NoteModal.jsx'
+import PhotoMetaModal from '../components/PhotoMetaModal.jsx'
+import VoiceNoteModal from '../components/VoiceNoteModal.jsx'
 import Checklist from '../components/Checklist.jsx'
 import LangSwitcher from '../components/LangSwitcher.jsx'
 
@@ -34,6 +36,14 @@ function NoteCard({ note }) {
         <span className="nc-time">{time}</span>
       </div>
       <div className="nc-text">{note.text}</div>
+      {note.audioUrl && (
+        <audio
+          className="nc-audio"
+          controls
+          preload="metadata"
+          src={note.audioUrl}
+        />
+      )}
       {note.coords && (
         <div className="nc-loc">
           📍 {note.coords.lat?.toFixed(4)}°N, {note.coords.lng?.toFixed(4)}°E
@@ -160,6 +170,14 @@ export default function Analysis({ projectId, onBack, onReport }) {
   const [project, setProject] = useState(null)
   const [activeTab, setActiveTab] = useState('data')
   const [showNoteModal, setShowNoteModal] = useState(false)
+  const [showVoiceModal, setShowVoiceModal] = useState(false)
+  const [pendingPhotoDataUrl, setPendingPhotoDataUrl] = useState('')
+  const [photoMeta, setPhotoMeta] = useState({
+    label: '',
+    bearing: '',
+    elevation: '',
+  })
+  const [deviceBearing, setDeviceBearing] = useState(null)
   const [isTracking, setIsTracking] = useState(true)
   const [sampleEverySec, setSampleEverySec] = useState(5)
   const [time, setTime] = useState(
@@ -215,6 +233,28 @@ export default function Analysis({ projectId, onBack, onReport }) {
     return () => clearInterval(id)
   }, [])
 
+  // Best-effort device heading capture for photo metadata defaults.
+  useEffect(() => {
+    const readHeading = (event) => {
+      let heading = null
+      if (typeof event?.webkitCompassHeading === 'number') {
+        heading = event.webkitCompassHeading
+      } else if (typeof event?.alpha === 'number') {
+        heading = 360 - event.alpha
+      }
+      if (heading == null || Number.isNaN(Number(heading))) return
+      const normalized = Math.round(((Number(heading) % 360) + 360) % 360)
+      setDeviceBearing(normalized)
+    }
+
+    window.addEventListener('deviceorientationabsolute', readHeading, true)
+    window.addEventListener('deviceorientation', readHeading, true)
+    return () => {
+      window.removeEventListener('deviceorientationabsolute', readHeading, true)
+      window.removeEventListener('deviceorientation', readHeading, true)
+    }
+  }, [])
+
   // ── Helpers ────────────────────────────────────────────────────
   const refresh = () => setProject(getProject(projectId))
 
@@ -227,6 +267,20 @@ export default function Analysis({ projectId, onBack, onReport }) {
     setActiveTab('notes')
   }
 
+  const handleSaveVoiceNote = ({ text, audioUrl, durationSec, coords: noteCoords }) => {
+    addNote(projectId, {
+      type: '🎙️',
+      text: text || `[VOICE] ${durationSec ? `${Math.round(durationSec)}s` : ''}`.trim(),
+      coords: noteCoords,
+      audioUrl,
+      durationSec,
+    })
+    setShowVoiceModal(false)
+    refresh()
+    toast(t.toastNoteSaved, 'success')
+    setActiveTab('notes')
+  }
+
   const handleCamera = () => cameraRef.current?.click()
 
   const handleFileChange = (e) => {
@@ -234,14 +288,63 @@ export default function Analysis({ projectId, onBack, onReport }) {
     if (!file) return
     const reader = new FileReader()
     reader.onload = (ev) => {
-      addPhoto(projectId, { dataUrl: ev.target.result, coords })
-      refresh()
-      toast(t.toastPhotoSaved, 'success')
-      setActiveTab('notes')
+      const elevationDefault =
+        weather?.elevation == null || weather.elevation === '—'
+          ? ''
+          : String(weather.elevation)
+      setPhotoMeta({
+        label: '',
+        bearing: deviceBearing == null ? '' : String(deviceBearing),
+        elevation: elevationDefault,
+      })
+      setPendingPhotoDataUrl(String(ev.target.result || ''))
     }
     reader.readAsDataURL(file)
     // reset so same file can be picked again
     e.target.value = ''
+  }
+
+  const closePhotoMetaModal = () => {
+    setPendingPhotoDataUrl('')
+    setPhotoMeta({ label: '', bearing: '', elevation: '' })
+  }
+
+  const handleSavePhoto = () => {
+    if (!pendingPhotoDataUrl) return
+
+    const parseNumberOrNull = (value) => {
+      if (value == null || String(value).trim() === '') return null
+      const num = Number(value)
+      return Number.isNaN(num) ? null : num
+    }
+
+    const bearing = parseNumberOrNull(photoMeta.bearing)
+    const elevation = parseNumberOrNull(photoMeta.elevation)
+
+    if (photoMeta.bearing.trim() && bearing == null) {
+      toast('Invalid bearing value', '')
+      return
+    }
+    if (photoMeta.elevation.trim() && elevation == null) {
+      toast('Invalid elevation value', '')
+      return
+    }
+
+    addPhoto(
+      projectId,
+      {
+        dataUrl: pendingPhotoDataUrl,
+        coords,
+        label: photoMeta.label.trim(),
+        bearing,
+        elevation,
+      },
+      project?.activeVisitId || null,
+    )
+    closePhotoMetaModal()
+    refresh()
+    toast(t.toastPhotoSaved, 'success')
+    setActiveTab('notes')
   }
 
   const handleChecklistDoneChange = (done) => {
@@ -566,7 +669,7 @@ export default function Analysis({ projectId, onBack, onReport }) {
             <div className="cap-item">
               <button
                 className="cap-side-btn"
-                onClick={() => toast(t.toastComingSoon, 'gold')}
+                onClick={() => setShowVoiceModal(true)}
                 title={t.audio}
               >
                 🎙️
@@ -617,6 +720,36 @@ export default function Analysis({ projectId, onBack, onReport }) {
           coords={coords}
           onSave={handleSaveNote}
           onClose={() => setShowNoteModal(false)}
+        />
+      )}
+
+      {showVoiceModal && (
+        <VoiceNoteModal
+          coords={coords}
+          onSave={handleSaveVoiceNote}
+          onClose={() => setShowVoiceModal(false)}
+          onError={(msg) => toast(msg, '')}
+        />
+      )}
+
+      {/* Photo metadata modal */}
+      {pendingPhotoDataUrl && (
+        <PhotoMetaModal
+          imageSrc={pendingPhotoDataUrl}
+          label={photoMeta.label}
+          bearing={photoMeta.bearing}
+          elevation={photoMeta.elevation}
+          onLabelChange={(value) =>
+            setPhotoMeta((prev) => ({ ...prev, label: value }))
+          }
+          onBearingChange={(value) =>
+            setPhotoMeta((prev) => ({ ...prev, bearing: value }))
+          }
+          onElevationChange={(value) =>
+            setPhotoMeta((prev) => ({ ...prev, elevation: value }))
+          }
+          onSave={handleSavePhoto}
+          onCancel={closePhotoMetaModal}
         />
       )}
     </div>

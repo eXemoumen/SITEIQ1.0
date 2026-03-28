@@ -60,6 +60,21 @@ function normalizePoint(point) {
   }
 }
 
+function normalizeZone(rawZone, index = 0) {
+  const zone = rawZone || {}
+  const boundary = (Array.isArray(zone.boundary) ? zone.boundary : [])
+    .map((point) => normalizeCoords(point))
+    .filter(Boolean)
+
+  return {
+    id: zone.id || makeId('zone'),
+    name: zone.name || `Zone ${index + 1}`,
+    color: zone.color || '#2D5A3D',
+    boundary,
+    createdAt: zone.createdAt || nowIso(),
+  }
+}
+
 function isPhotoType(type = '') {
   const value = String(type)
   return value.includes('📸') || value.includes('[PHOTO]')
@@ -109,6 +124,12 @@ function normalizeVisit(rawVisit, index = 0) {
     coords: normalizeCoords(note?.coords),
     timestamp: note?.timestamp || nowIso(),
     photoId: note?.photoId || null,
+    audioUrl: note?.audioUrl || null,
+    durationSec:
+      note?.durationSec == null || Number.isNaN(Number(note.durationSec))
+        ? null
+        : Number(note.durationSec),
+    zoneId: note?.zoneId || null,
   }))
 
   const photos = (Array.isArray(visit.photos) ? visit.photos : []).map((photo) => ({
@@ -125,6 +146,7 @@ function normalizeVisit(rawVisit, index = 0) {
         ? null
         : Number(photo.elevation),
     label: photo?.label || '',
+    zoneId: photo?.zoneId || null,
   }))
 
   const pathPoints = (Array.isArray(visit.pathPoints) ? visit.pathPoints : [])
@@ -139,7 +161,9 @@ function normalizeVisit(rawVisit, index = 0) {
     pathPoints,
     notes,
     photos,
-    zones: Array.isArray(visit.zones) ? visit.zones : [],
+    zones: (Array.isArray(visit.zones) ? visit.zones : []).map((zone, zoneIndex) =>
+      normalizeZone(zone, zoneIndex),
+    ),
   }
 
   return {
@@ -443,6 +467,12 @@ export function addNote(projectId, note, visitId = null) {
       coords: normalizeCoords(note?.coords),
       timestamp: nowIso(),
       photoId: note?.photoId || null,
+      audioUrl: note?.audioUrl || null,
+      durationSec:
+        note?.durationSec == null || Number.isNaN(Number(note.durationSec))
+          ? null
+          : Number(note.durationSec),
+      zoneId: note?.zoneId || null,
     }
 
     const visits = hydrated.visits.map((visit, index) => {
@@ -486,12 +516,22 @@ export function addPhoto(projectId, photoData, visitId = null) {
           ? null
           : Number(photoData.elevation),
       label: photoData?.label || '',
+      zoneId: photoData?.zoneId || null,
     }
 
     const photoNote = {
       id: makeId('note'),
       type: '📸',
-      text: `[PHOTO] ${photo.coords ? `${photo.coords.lat.toFixed(5)}N, ${photo.coords.lng.toFixed(5)}E` : 'no GPS'}`,
+      text: (() => {
+        const locationText = photo.coords
+          ? `${photo.coords.lat.toFixed(5)}N, ${photo.coords.lng.toFixed(5)}E`
+          : 'no GPS'
+        const metaParts = []
+        if (photo.label) metaParts.push(photo.label)
+        if (photo.bearing != null) metaParts.push(`bearing ${Math.round(photo.bearing)}deg`)
+        if (photo.elevation != null) metaParts.push(`elev ${Math.round(photo.elevation)}m`)
+        return `[PHOTO] ${locationText}${metaParts.length ? ` | ${metaParts.join(', ')}` : ''}`
+      })(),
       coords: photo.coords,
       photoId: photo.id,
       timestamp: photo.timestamp,

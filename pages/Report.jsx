@@ -92,6 +92,14 @@ export default function Report({ projectId, onBack }) {
                   <span>{new Date(n.timestamp).toLocaleString(locale)}</span>
                 </div>
                 <div className="rn-text">{n.text}</div>
+                {n.audioUrl && (
+                  <audio
+                    className="rn-audio"
+                    controls
+                    preload="metadata"
+                    src={n.audioUrl}
+                  />
+                )}
                 {n.coords && (
                   <div className="rn-loc">
                     📍 {n.coords.lat?.toFixed(5)}°N, {n.coords.lng?.toFixed(5)}°E
@@ -114,6 +122,13 @@ export default function Report({ projectId, onBack }) {
                   {p.coords && (
                     <div className="rpg-loc">
                       📍 {p.coords.lat?.toFixed(4)}°, {p.coords.lng?.toFixed(4)}°
+                    </div>
+                  )}
+                  {(p.label || p.bearing != null || p.elevation != null) && (
+                    <div className="rpg-meta">
+                      {p.label || 'Photo'}
+                      {p.bearing != null ? ` | bearing ${Math.round(p.bearing)}deg` : ''}
+                      {p.elevation != null ? ` | elev ${Math.round(p.elevation)}m` : ''}
                     </div>
                   )}
                 </div>
