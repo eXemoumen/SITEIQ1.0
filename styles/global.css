@@ -294,6 +294,44 @@ input, select, textarea { font-family: inherit; }
 
 .data-section { padding: 14px; border-bottom: 1px solid var(--warm-grey); }
 .data-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.visit-session-card {
+  background: var(--off-white);
+  border: 1px solid var(--warm-grey);
+  border-radius: var(--r-sm);
+  padding: 10px;
+}
+.visit-session-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 8px;
+}
+.visit-session-title { font-size: 11px; color: var(--text-dark); font-weight: 600; }
+.visit-new-btn {
+  border: 1px solid var(--warm-grey);
+  background: #fff;
+  color: var(--text-muted);
+  border-radius: 20px;
+  padding: 4px 10px;
+  font-size: 10px;
+}
+.visit-new-btn:hover { border-color: var(--accent); color: var(--accent); }
+.visit-select {
+  width: 100%;
+  border: 1px solid var(--warm-grey);
+  border-radius: 8px;
+  background: #fff;
+  padding: 7px 8px;
+  font-size: 12px;
+  color: var(--text-dark);
+}
+.visit-meta {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.visit-meta strong { color: var(--text-dark); font-weight: 600; }
 .data-card { background: var(--off-white); border-radius: var(--r-sm); padding: 12px; }
 .data-card.accent { background: var(--accent); }
 .data-card.accent .dc-val,
@@ -409,6 +447,18 @@ input, select, textarea { font-family: inherit; }
 .lb-row { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 4px; gap: 8px; }
 .lb-row span   { color: var(--text-muted); }
 .lb-row strong { color: var(--text-dark); }
+.lb-toggle {
+  border: 1px solid var(--warm-grey); background: #fff; color: var(--text-muted);
+  border-radius: 20px; padding: 2px 10px; font-size: 10px;
+}
+.lb-toggle.active { border-color: var(--accent); color: var(--accent); }
+.lb-select {
+  border: 1px solid var(--warm-grey); border-radius: 6px;
+  background: #fff; color: var(--text-dark); font-size: 10px; padding: 2px 6px;
+}
+.lb-paused {
+  margin-top: 6px; font-size: 10px; color: var(--danger); font-weight: 500;
+}
 
 .layer-pills {
   position: absolute; top: 14px; left: 50%; transform: translateX(-50%);

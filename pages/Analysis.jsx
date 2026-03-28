@@ -6,6 +6,8 @@ import { useGPS } from '../hooks/useGPS.js'
 import {
   getProject,
   updateProject,
+  createVisit,
+  setActiveVisit,
   addPathPoint,
   addNote,
   addPhoto,
@@ -137,14 +139,29 @@ function AnalysisCards({ t, weather, notes }) {
 
 const TABS = ['data', 'notes', 'checklist']
 
+function formatVisitDuration(startAt, endAt) {
+  if (!startAt) return '0m'
+  const startMs = new Date(startAt).getTime()
+  const endMs = endAt ? new Date(endAt).getTime() : Date.now()
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return '0m'
+
+  const minutes = Math.max(0, Math.round((endMs - startMs) / 60000))
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  const remaining = minutes % 60
+  return remaining ? `${hours}h ${remaining}m` : `${hours}h`
+}
+
 export default function Analysis({ projectId, onBack, onReport }) {
-  const { t } = useLang()
+  const { t, lang } = useLang()
   const { toast } = useToast()
 
   // ── All state / hooks at the top — no exceptions ──────────────
   const [project, setProject] = useState(null)
   const [activeTab, setActiveTab] = useState('data')
   const [showNoteModal, setShowNoteModal] = useState(false)
+  const [isTracking, setIsTracking] = useState(true)
+  const [sampleEverySec, setSampleEverySec] = useState(5)
   const [time, setTime] = useState(
     () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   )
@@ -173,7 +190,13 @@ export default function Analysis({ projectId, onBack, onReport }) {
     [projectId, project?.activeVisitId]
   )
 
-  const { coords, pathPoints, formatDistance } = useGPS(handleNewPathPoint)
+  const { coords, pathPoints, formatDistance } = useGPS({
+    onNewPoint: handleNewPathPoint,
+    isTracking,
+    sampleEveryMs: sampleEverySec * 1000,
+    initialPathPoints: project?.pathPoints || [],
+    resetKey: project?.activeVisitId || null,
+  })
 
   // Load project
   useEffect(() => {
@@ -249,6 +272,48 @@ export default function Analysis({ projectId, onBack, onReport }) {
   const stats = project.stats || {}
   const coverage = Math.min(100, ((stats.photos || 0) + (stats.notes || 0)) * 7)
   const tabLabels = [t.envData, t.notes, t.checklist]
+  const gpsCopy = {
+    tracking: t.trackingLabel || 'Tracking',
+    paused: t.pausedLabel || 'Paused',
+    pause: t.pauseTracking || 'Pause',
+    resume: t.resumeTracking || 'Resume',
+    interval: t.intervalLabel || 'Interval',
+  }
+  const visitCopy = {
+    title: t.visitSessions || 'Visit Sessions',
+    visit: t.visitLabel || 'Visit',
+    newVisit: t.newVisit || '+ New Visit',
+    started: t.startedAt || 'Started',
+    duration: t.durationLabel || 'Duration',
+    captures: t.capturesLabel || 'Captures',
+    switched: t.visitSwitched || 'Visit switched',
+    created: t.visitCreated || 'New visit created',
+  }
+  const locale = lang === 'ar' ? 'ar-DZ' : lang === 'fr' ? 'fr-FR' : 'en-GB'
+  const visits = project.visits || []
+  const activeVisit =
+    visits.find((visit) => visit.id === project.activeVisitId) || visits[visits.length - 1] || null
+
+  const handleSwitchVisit = (visitId) => {
+    if (!visitId || visitId === project.activeVisitId) return
+    const updated = setActiveVisit(projectId, visitId)
+    if (!updated) return
+    setProject(updated)
+    setIsTracking(false)
+    toast(visitCopy.switched, 'success')
+  }
+
+  const handleCreateVisit = () => {
+    const nextIndex = visits.length + 1
+    const updated = createVisit(projectId, {
+      name: `${visitCopy.visit} ${nextIndex}`,
+      startAt: new Date().toISOString(),
+    })
+    if (!updated) return
+    setProject(updated)
+    setIsTracking(true)
+    toast(visitCopy.created, 'success')
+  }
 
   return (
     <div className="analysis-page">
@@ -289,6 +354,55 @@ export default function Analysis({ projectId, onBack, onReport }) {
           {/* DATA tab */}
           {activeTab === 'data' && (
             <div className="tab-panel">
+              <div className="data-section">
+                <div className="visit-session-card">
+                  <div className="visit-session-head">
+                    <div className="visit-session-title">{visitCopy.title}</div>
+                    <button
+                      type="button"
+                      className="visit-new-btn"
+                      onClick={handleCreateVisit}
+                    >
+                      {visitCopy.newVisit}
+                    </button>
+                  </div>
+                  <select
+                    className="visit-select"
+                    value={project.activeVisitId || ''}
+                    onChange={(e) => handleSwitchVisit(e.target.value)}
+                  >
+                    {visits.map((visit, index) => {
+                      const visitDate = new Date(visit.startAt)
+                      const dateLabel = Number.isNaN(visitDate.getTime())
+                        ? ''
+                        : visitDate.toLocaleDateString(locale)
+                      const visitName = visit.name || `${visitCopy.visit} ${index + 1}`
+                      const optionLabel = dateLabel ? `${visitName} · ${dateLabel}` : visitName
+                      return (
+                        <option key={visit.id} value={visit.id}>
+                          {optionLabel}
+                        </option>
+                      )
+                    })}
+                  </select>
+                  {activeVisit && (
+                    <div className="visit-meta">
+                      <span>
+                        {visitCopy.started}:{' '}
+                        <strong>{new Date(activeVisit.startAt).toLocaleString(locale)}</strong>
+                      </span>
+                      <span>
+                        {visitCopy.duration}:{' '}
+                        <strong>{formatVisitDuration(activeVisit.startAt, activeVisit.endAt)}</strong>
+                      </span>
+                      <span>
+                        {visitCopy.captures}:{' '}
+                        <strong>{(activeVisit.stats?.notes || 0) + (activeVisit.stats?.photos || 0)}</strong>
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
               <div className="data-section">
                 <div className="data-grid">
                   <div className="data-card accent">
@@ -408,6 +522,29 @@ export default function Analysis({ projectId, onBack, onReport }) {
               <span>{t.liveTracking}</span>
             </div>
             <div className="lb-row">
+              <span>{gpsCopy.tracking}</span>
+              <button
+                type="button"
+                className={`lb-toggle${isTracking ? ' active' : ''}`}
+                onClick={() => setIsTracking((prev) => !prev)}
+              >
+                {isTracking ? gpsCopy.pause : gpsCopy.resume}
+              </button>
+            </div>
+            <div className="lb-row">
+              <span>{gpsCopy.interval}</span>
+              <select
+                className="lb-select"
+                value={sampleEverySec}
+                onChange={(e) => setSampleEverySec(Number(e.target.value))}
+                disabled={!isTracking}
+              >
+                <option value={5}>5s</option>
+                <option value={10}>10s</option>
+                <option value={30}>30s</option>
+              </select>
+            </div>
+            <div className="lb-row">
               <span>{t.coordinates}</span>
               <strong>
                 {coords ? `${coords.lat.toFixed(4)}°N` : '—'}
@@ -421,6 +558,7 @@ export default function Analysis({ projectId, onBack, onReport }) {
               <span>{t.path}</span>
               <strong>{formatDistance()}</strong>
             </div>
+            {!isTracking && <div className="lb-paused">{gpsCopy.paused}</div>}
           </div>
 
           {/* Capture bar */}

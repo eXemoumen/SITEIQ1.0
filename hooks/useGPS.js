@@ -25,6 +25,7 @@ export function useGPS(configOrCallback) {
     isTracking = true,
     sampleEveryMs = 5000,
     initialPathPoints = [],
+    resetKey = null,
   } = config
 
   const [coords, setCoords] = useState(null)
@@ -34,7 +35,7 @@ export function useGPS(configOrCallback) {
   const onNewPointRef = useRef(onNewPoint)
   const trackingRef = useRef(isTracking)
   const sampleEveryMsRef = useRef(sampleEveryMs)
-  const hydratedInitialPathRef = useRef(false)
+  const resetKeyRef = useRef(resetKey)
   const lastRecordedAtRef = useRef(0)
 
   // Keep callback ref stable
@@ -55,11 +56,16 @@ export function useGPS(configOrCallback) {
   }, [sampleEveryMs])
 
   useEffect(() => {
-    if (hydratedInitialPathRef.current) return
-    if (!Array.isArray(initialPathPoints) || initialPathPoints.length === 0) return
-    setPathPoints(initialPathPoints)
-    hydratedInitialPathRef.current = true
-  }, [initialPathPoints])
+    const next = Array.isArray(initialPathPoints) ? initialPathPoints : []
+    if (resetKeyRef.current !== resetKey) {
+      resetKeyRef.current = resetKey
+      setPathPoints(next)
+      lastRecordedAtRef.current = 0
+      return
+    }
+    // Keep in sync when parent storage updates path for current visit.
+    setPathPoints((prev) => (prev.length === next.length ? prev : next))
+  }, [initialPathPoints, resetKey])
 
   useEffect(() => {
     if (!navigator.geolocation) {
