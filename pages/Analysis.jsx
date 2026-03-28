@@ -1,0 +1,465 @@
+import { useState, useEffect, useRef, useCallback } from 'react'
+import { useLang } from '../context/LangContext.jsx'
+import { useToast } from '../context/ToastContext.jsx'
+import { useWeather } from '../hooks/useWeather.js'
+import { useGPS } from '../hooks/useGPS.js'
+import { getProject, updateProject, addNote, addPhoto } from '../utils/storage.js'
+import MapView from '../components/MapView.jsx'
+import SunArc from '../components/SunArc.jsx'
+import NoteModal from '../components/NoteModal.jsx'
+import Checklist from '../components/Checklist.jsx'
+import LangSwitcher from '../components/LangSwitcher.jsx'
+
+// ── sub-components defined outside main component ──────────────
+
+function NoteCard({ note }) {
+  const time = new Date(note.timestamp).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  const isPhoto = note.type?.includes('📸')
+  const isIssue = note.type?.includes('⚠️')
+  return (
+    <div className={`note-card${isPhoto ? ' photo' : ''}${isIssue ? ' issue' : ''}`}>
+      <div className="nc-meta">
+        <span className="nc-tag">{note.type || '📝'}</span>
+        <span className="nc-time">{time}</span>
+      </div>
+      <div className="nc-text">{note.text}</div>
+      {note.coords && (
+        <div className="nc-loc">
+          📍 {note.coords.lat?.toFixed(4)}°N, {note.coords.lng?.toFixed(4)}°E
+          {note.coords.accuracy != null && ` ±${Math.round(note.coords.accuracy)}m`}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AnalysisCards({ t, weather, notes }) {
+  const [open, setOpen] = useState({})
+  const toggle = (k) => setOpen((prev) => ({ ...prev, [k]: !prev[k] }))
+
+  const issueCount = notes.filter((n) => n.type?.includes('⚠️')).length
+  const windVal = weather ? Math.min(100, weather.windSpeed * 4) : 55
+
+  const cards = [
+    {
+      id: 'light',
+      icon: '☀️',
+      title: t.analysisLight,
+      status: t.excellent,
+      bars: [
+        { label: t.barNorthLight, val: 85 },
+        { label: t.barSummerShade, val: 72, type: 'medium' },
+      ],
+      tip: t.tipLight,
+    },
+    {
+      id: 'wind',
+      icon: '💨',
+      title: t.analysisWind,
+      status: (weather?.windSpeed ?? 0) > 15 ? t.excellent : t.medium,
+      bars: [
+        { label: t.barDomWind, val: windVal, type: 'medium' },
+        { label: t.barCrossVent, val: 45, type: 'low' },
+      ],
+      tip: t.tipWind,
+    },
+    {
+      id: 'green',
+      icon: '🌿',
+      title: t.analysisGreen,
+      status: t.good,
+      bars: [{ label: t.barTrees, val: 70 }],
+      tip: t.tipGreen,
+    },
+    {
+      id: 'noise',
+      icon: '🔊',
+      title: t.analysisNoise,
+      status: issueCount > 0 ? t.needsAttention : t.good,
+      bars: [{ label: t.barNoise, val: issueCount > 0 ? 72 : 38, type: issueCount > 0 ? 'low' : '' }],
+      tip: t.tipNoise,
+    },
+  ]
+
+  return (
+    <div className="analysis-cards">
+      {cards.map((card) => (
+        <div key={card.id} className="ac">
+          <div className="ac-head" onClick={() => toggle(card.id)}>
+            <span className="ac-icon">{card.icon}</span>
+            <span className="ac-title">{card.title}</span>
+            <span
+              className={`ac-status${
+                card.status === t.needsAttention || card.status === t.medium
+                  ? ' warn'
+                  : ''
+              }`}
+            >
+              {card.status}
+            </span>
+          </div>
+          {open[card.id] && (
+            <div className="ac-body">
+              {card.bars.map((bar, i) => (
+                <div key={i}>
+                  <div className="ac-bar-label">{bar.label}</div>
+                  <div className="ac-track">
+                    <div
+                      className={`ac-fill${bar.type ? ` ${bar.type}` : ''}`}
+                      style={{ width: `${bar.val}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+              <div className="ac-tip">{card.tip}</div>
+            </div>
+          )}
+        </div>
+      ))}
+      <div className="ac-total">
+        <span>{t.overallScore}</span>
+        <strong>73/100</strong>
+      </div>
+    </div>
+  )
+}
+
+// ── Main page component ────────────────────────────────────────
+
+const TABS = ['data', 'notes', 'checklist']
+
+export default function Analysis({ projectId, onBack, onReport }) {
+  const { t } = useLang()
+  const { toast } = useToast()
+
+  // ── All state / hooks at the top — no exceptions ──────────────
+  const [project, setProject] = useState(null)
+  const [activeTab, setActiveTab] = useState('data')
+  const [showNoteModal, setShowNoteModal] = useState(false)
+  const [time, setTime] = useState(
+    () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  )
+  const cameraRef = useRef(null)
+
+  // Derive lat/lng from project (null-safe)
+  const lat = (() => {
+    if (!project?.coords) return null
+    const v = parseFloat(project.coords.split(',')[0])
+    return isNaN(v) ? null : v
+  })()
+  const lng = (() => {
+    if (!project?.coords) return null
+    const v = parseFloat(project.coords.split(',')[1])
+    return isNaN(v) ? null : v
+  })()
+
+  const { weather, sun } = useWeather(lat, lng)
+
+  // Stable callback for GPS hook
+  const handleNewPathPoint = useCallback(
+    (pt) => {
+      if (!projectId) return
+      const p = getProject(projectId)
+      if (!p) return
+      updateProject(projectId, { pathPoints: [...(p.pathPoints || []), pt] })
+    },
+    [projectId]
+  )
+
+  const { coords, pathPoints, formatDistance } = useGPS(handleNewPathPoint)
+
+  // Load project
+  useEffect(() => {
+    if (projectId) setProject(getProject(projectId))
+  }, [projectId])
+
+  // Clock
+  useEffect(() => {
+    const id = setInterval(
+      () =>
+        setTime(
+          new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        ),
+      10_000
+    )
+    return () => clearInterval(id)
+  }, [])
+
+  // ── Helpers ────────────────────────────────────────────────────
+  const refresh = () => setProject(getProject(projectId))
+
+  const handleSaveNote = ({ type, text, coords: noteCoords }) => {
+    if (!text.trim()) { toast(t.toastNoteEmpty, ''); return }
+    addNote(projectId, { type, text, coords: noteCoords })
+    refresh()
+    setShowNoteModal(false)
+    toast(t.toastNoteSaved, 'success')
+    setActiveTab('notes')
+  }
+
+  const handleCamera = () => cameraRef.current?.click()
+
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = (ev) => {
+      addPhoto(projectId, { dataUrl: ev.target.result, coords })
+      refresh()
+      toast(t.toastPhotoSaved, 'success')
+      setActiveTab('notes')
+    }
+    reader.readAsDataURL(file)
+    // reset so same file can be picked again
+    e.target.value = ''
+  }
+
+  const handleChecklistChange = (done) => {
+    updateProject(projectId, { checklistDone: done })
+    refresh()
+  }
+
+  // ── Loading guard (after all hooks) ───────────────────────────
+  if (!project) {
+    return <div className="page-loading">{t.loading}</div>
+  }
+
+  const notes = project.notes || []
+  const stats = project.stats || {}
+  const coverage = Math.min(100, ((stats.photos || 0) + (stats.notes || 0)) * 7)
+  const tabLabels = [t.envData, t.notes, t.checklist]
+
+  return (
+    <div className="analysis-page">
+
+      {/* ── Nav ── */}
+      <nav className="app-nav">
+        <button className="back-btn" onClick={onBack}>←</button>
+        <div className="nav-project-info">
+          <div className="nav-project-name">{project.name}</div>
+          <div className="nav-project-meta">
+            {project.type}{project.type && project.climate ? ' · ' : ''}{project.climate}
+          </div>
+        </div>
+        <div className="nav-right">
+          <LangSwitcher mini />
+          <button className="nav-report-btn" onClick={onReport}>
+            📄 {t.report}
+          </button>
+        </div>
+      </nav>
+
+      <div className="app-layout">
+
+        {/* ── Sidebar ── */}
+        <aside className="sidebar">
+          <div className="sidebar-tabs">
+            {TABS.map((tab, i) => (
+              <button
+                key={tab}
+                className={`tab-btn${activeTab === tab ? ' active' : ''}`}
+                onClick={() => setActiveTab(tab)}
+              >
+                {tabLabels[i]}
+              </button>
+            ))}
+          </div>
+
+          {/* DATA tab */}
+          {activeTab === 'data' && (
+            <div className="tab-panel">
+              <div className="data-section">
+                <div className="data-grid">
+                  <div className="data-card accent">
+                    <div className="dc-icon">☀️</div>
+                    <div className="dc-val">{sun ? `${sun.altitude}°` : '—'}</div>
+                    <div className="dc-label">{t.sunHeight}</div>
+                  </div>
+                  <div className="data-card">
+                    <div className="dc-icon">{weather?.weatherEmoji ?? '🌡️'}</div>
+                    <div className="dc-val">{weather ? `${weather.temperature}°` : '—'}</div>
+                    <div className="dc-label">{t.temperature}</div>
+                  </div>
+                  <div className="data-card">
+                    <div className="dc-icon">💨</div>
+                    <div className="dc-val">{weather ? weather.windSpeed : '—'}</div>
+                    <div className="dc-label">{t.windSpeed}</div>
+                  </div>
+                  <div className="data-card">
+                    <div className="dc-icon">💧</div>
+                    <div className="dc-val">{weather ? `${weather.humidity}%` : '—'}</div>
+                    <div className="dc-label">{t.humidity}</div>
+                  </div>
+                </div>
+                <SunArc sun={sun} t={t} />
+              </div>
+
+              <div className="data-section">
+                <div className="data-grid">
+                  <div className="data-card">
+                    <div className="dc-icon">🧭</div>
+                    <div className="dc-val">{weather?.windCardinal ?? '—'}</div>
+                    <div className="dc-label">{t.windDir}</div>
+                  </div>
+                  <div className="data-card">
+                    <div className="dc-icon">📐</div>
+                    <div className="dc-val">{weather ? `${weather.slope}°` : '—'}</div>
+                    <div className="dc-label">{t.slope}</div>
+                  </div>
+                  <div className="data-card">
+                    <div className="dc-icon">⛰️</div>
+                    <div className="dc-val">{weather ? `${weather.elevation}m` : '—'}</div>
+                    <div className="dc-label">{t.elevation}</div>
+                  </div>
+                  <div className="data-card">
+                    <div className="dc-icon">📏</div>
+                    <div className="dc-val">
+                      {project.area ? Number(project.area).toLocaleString() : '—'}
+                    </div>
+                    <div className="dc-label">{t.siteArea}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="data-section">
+                <div className="coverage-wrap">
+                  <div className="coverage-header">
+                    <span>{t.coverage}</span>
+                    <span className="coverage-pct">{coverage}%</span>
+                  </div>
+                  <div className="coverage-track">
+                    <div className="coverage-fill" style={{ width: `${coverage}%` }} />
+                  </div>
+                </div>
+                <div className="stats-row">
+                  <span>📸 <strong>{stats.photos ?? 0}</strong> {t.photos}</span>
+                  <span>📝 <strong>{stats.notes ?? 0}</strong> {t.notesCount}</span>
+                  <span>⚠️ <strong>{stats.issues ?? 0}</strong> {t.issues}</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* NOTES tab */}
+          {activeTab === 'notes' && (
+            <div className="tab-panel">
+              <button className="add-note-fab" onClick={() => setShowNoteModal(true)}>
+                {t.addNote}
+              </button>
+              <div className="notes-list">
+                {notes.length === 0 ? (
+                  <p className="notes-empty">{t.addNote}</p>
+                ) : (
+                  notes.map((n) => <NoteCard key={n.id} note={n} />)
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* CHECKLIST tab */}
+          {activeTab === 'checklist' && (
+            <div className="tab-panel">
+              <Checklist
+                done={project.checklistDone || {}}
+                onChange={handleChecklistChange}
+              />
+            </div>
+          )}
+        </aside>
+
+        {/* ── Map ── */}
+        <div className="map-container">
+          <MapView
+            lat={lat}
+            lng={lng}
+            pathPoints={pathPoints}
+            notes={notes}
+            userCoords={coords}
+          />
+
+          {/* Live bar */}
+          <div className="live-bar">
+            <div className="live-dot-row">
+              <span className="live-dot" />
+              <span>{t.liveTracking}</span>
+            </div>
+            <div className="lb-row">
+              <span>{t.coordinates}</span>
+              <strong>
+                {coords ? `${coords.lat.toFixed(4)}°N` : '—'}
+              </strong>
+            </div>
+            <div className="lb-row">
+              <span>Time</span>
+              <strong>{time}</strong>
+            </div>
+            <div className="lb-row">
+              <span>{t.path}</span>
+              <strong>{formatDistance()}</strong>
+            </div>
+          </div>
+
+          {/* Capture bar */}
+          <div className="capture-bar">
+            <div className="cap-item">
+              <button
+                className="cap-side-btn"
+                onClick={() => toast(t.toastComingSoon, 'gold')}
+                title={t.audio}
+              >
+                🎙️
+              </button>
+              <span className="cap-label-sm">{t.audio}</span>
+            </div>
+            <div className="cap-item">
+              <button className="cap-main-btn" onClick={handleCamera}>📸</button>
+              <span className="cap-label">{t.capture}</span>
+            </div>
+            <div className="cap-item">
+              <button
+                className="cap-side-btn"
+                onClick={() => setShowNoteModal(true)}
+                title={t.notes}
+              >
+                📝
+              </button>
+              <span className="cap-label-sm">{t.notes}</span>
+            </div>
+          </div>
+
+          {/* Hidden camera file input */}
+          <input
+            ref={cameraRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            style={{ display: 'none' }}
+            onChange={handleFileChange}
+          />
+        </div>
+
+        {/* ── Right panel ── */}
+        <aside className="right-panel">
+          <div className="rp-header">
+            <div className="rp-title">{t.envAnalysis}</div>
+            <div className="rp-sub">{t.autoAnalysis}</div>
+          </div>
+          <AnalysisCards t={t} weather={weather} notes={notes} />
+        </aside>
+
+      </div>
+
+      {/* Note modal */}
+      {showNoteModal && (
+        <NoteModal
+          coords={coords}
+          onSave={handleSaveNote}
+          onClose={() => setShowNoteModal(false)}
+        />
+      )}
+    </div>
+  )
+}
