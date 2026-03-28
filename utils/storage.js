@@ -6,6 +6,10 @@ export {
   createProject,
   updateProject,
   deleteProject,
+  createVisit,
+  setActiveVisit,
+  updateVisit,
+  addPathPoint,
   addNote,
   addPhoto,
 } from '../hooksj/storage.js'

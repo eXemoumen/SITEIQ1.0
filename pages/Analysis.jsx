@@ -3,7 +3,13 @@ import { useLang } from '../context/LangContext.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import { useWeather } from '../hooks/useWeather.js'
 import { useGPS } from '../hooks/useGPS.js'
-import { getProject, updateProject, addNote, addPhoto } from '../utils/storage.js'
+import {
+  getProject,
+  updateProject,
+  addPathPoint,
+  addNote,
+  addPhoto,
+} from '../utils/storage.js'
 import MapView from '../components/MapView.jsx'
 import SunArc from '../components/SunArc.jsx'
 import NoteModal from '../components/NoteModal.jsx'
@@ -162,11 +168,9 @@ export default function Analysis({ projectId, onBack, onReport }) {
   const handleNewPathPoint = useCallback(
     (pt) => {
       if (!projectId) return
-      const p = getProject(projectId)
-      if (!p) return
-      updateProject(projectId, { pathPoints: [...(p.pathPoints || []), pt] })
+      addPathPoint(projectId, project?.activeVisitId || null, pt)
     },
-    [projectId]
+    [projectId, project?.activeVisitId]
   )
 
   const { coords, pathPoints, formatDistance } = useGPS(handleNewPathPoint)
@@ -217,8 +221,22 @@ export default function Analysis({ projectId, onBack, onReport }) {
     e.target.value = ''
   }
 
-  const handleChecklistChange = (done) => {
-    updateProject(projectId, { checklistDone: done })
+  const handleChecklistDoneChange = (done) => {
+    updateProject(projectId, { checklistDone: done || {} })
+    refresh()
+  }
+
+  const handleChecklistItemsChange = (checklistItems) => {
+    const nextItems = Array.isArray(checklistItems) ? checklistItems : []
+    const nextDone = Object.fromEntries(
+      Object.entries(project?.checklistDone || {}).filter(([itemId]) =>
+        nextItems.some((item) => item.id === itemId),
+      ),
+    )
+    updateProject(projectId, {
+      checklistItems: nextItems,
+      checklistDone: nextDone,
+    })
     refresh()
   }
 
@@ -363,8 +381,10 @@ export default function Analysis({ projectId, onBack, onReport }) {
           {activeTab === 'checklist' && (
             <div className="tab-panel">
               <Checklist
+                items={project.checklistItems || []}
                 done={project.checklistDone || {}}
-                onChange={handleChecklistChange}
+                onChange={handleChecklistDoneChange}
+                onItemsChange={handleChecklistItemsChange}
               />
             </div>
           )}
@@ -375,6 +395,7 @@ export default function Analysis({ projectId, onBack, onReport }) {
           <MapView
             lat={lat}
             lng={lng}
+            siteBoundary={project.siteBoundary}
             pathPoints={pathPoints}
             notes={notes}
             userCoords={coords}

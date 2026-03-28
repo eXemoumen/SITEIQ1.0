@@ -1,11 +1,17 @@
-import { useState, useEffect, useRef } from 'react'
+﻿import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLang } from '../context/LangContext.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import { createProject } from '../utils/storage.js'
+import {
+  boundaryToGeoJSONPolygon,
+  computeBoundaryMetrics,
+  inferCoordsFromBoundary,
+  parseCoordsText,
+} from '../utils/geo.js'
 import LangSwitcher from '../components/LangSwitcher.jsx'
 
 export default function Setup({ onBack, onCreate }) {
-  const { t } = useLang()
+  const { t, lang } = useLang()
   const { toast } = useToast()
 
   const [form, setForm] = useState({
@@ -17,15 +23,31 @@ export default function Setup({ onBack, onCreate }) {
     description: '',
   })
   const [detecting, setDetecting] = useState(false)
+  const [boundaryPoints, setBoundaryPoints] = useState([])
 
   const miniMapRef = useRef(null)
   const leafletMapRef = useRef(null)
   const leafletMarkerRef = useRef(null)
+  const leafletBoundaryRef = useRef(null)
+
+  const coordsPoint = useMemo(() => parseCoordsText(form.coords), [form.coords])
+  const boundaryMetrics = useMemo(
+    () => computeBoundaryMetrics(boundaryPoints),
+    [boundaryPoints],
+  )
+  const boundaryCopy = {
+    help: t.boundaryHelp || 'Tap on the map to draw your site boundary.',
+    points: t.boundaryPoints || 'Points',
+    area: t.boundaryArea || 'Area',
+    perimeter: t.boundaryPerimeter || 'Perimeter',
+    undo: t.undoPoint || 'Undo Point',
+    clear: t.clearBoundary || 'Clear Boundary',
+  }
 
   const setField = (key, value) =>
     setForm((prev) => ({ ...prev, [key]: value }))
 
-  // ── Mini-map init ─────────────────────────────────────────────
+  // Mini-map init.
   useEffect(() => {
     if (!miniMapRef.current || leafletMapRef.current) return
     const L = window.L
@@ -38,46 +60,101 @@ export default function Setup({ onBack, onCreate }) {
       attributionControl: false,
     })
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(m)
+
+    const onMapClick = (event) => {
+      const point = {
+        lat: event.latlng.lat,
+        lng: event.latlng.lng,
+      }
+      setBoundaryPoints((prev) => [...prev, point])
+    }
+
+    m.on('click', onMapClick)
     leafletMapRef.current = m
 
     return () => {
+      m.off('click', onMapClick)
       m.remove()
       leafletMapRef.current = null
       leafletMarkerRef.current = null
+      leafletBoundaryRef.current = null
     }
   }, [])
 
-  // ── Update mini-map when coords change ────────────────────────
+  // Update center marker when manual coordinates change.
   useEffect(() => {
     const L = window.L
-    if (!L || !leafletMapRef.current) return
+    if (!L || !leafletMapRef.current || !coordsPoint) return
 
-    const parts = form.coords
-      .split(',')
-      .map((s) => parseFloat(s.trim()))
-
-    if (
-      parts.length === 2 &&
-      !isNaN(parts[0]) &&
-      !isNaN(parts[1]) &&
-      Math.abs(parts[0]) <= 90 &&
-      Math.abs(parts[1]) <= 180
-    ) {
-      leafletMapRef.current.setView([parts[0], parts[1]], 16)
-      if (leafletMarkerRef.current) {
-        leafletMapRef.current.removeLayer(leafletMarkerRef.current)
-      }
-      leafletMarkerRef.current = L.circleMarker([parts[0], parts[1]], {
-        radius: 14,
-        color: '#2D5A3D',
-        fillColor: '#2D5A3D',
-        fillOpacity: 0.25,
-        weight: 2,
-      }).addTo(leafletMapRef.current)
+    leafletMapRef.current.setView([coordsPoint.lat, coordsPoint.lng], 16)
+    if (leafletMarkerRef.current) {
+      leafletMapRef.current.removeLayer(leafletMarkerRef.current)
     }
-  }, [form.coords])
+    leafletMarkerRef.current = L.circleMarker([coordsPoint.lat, coordsPoint.lng], {
+      radius: 14,
+      color: '#2D5A3D',
+      fillColor: '#2D5A3D',
+      fillOpacity: 0.25,
+      weight: 2,
+    }).addTo(leafletMapRef.current)
+  }, [coordsPoint])
 
-  // ── Detect GPS location ───────────────────────────────────────
+  // Draw editable boundary and fit map to it.
+  useEffect(() => {
+    const L = window.L
+    const map = leafletMapRef.current
+    if (!L || !map) return
+
+    if (leafletBoundaryRef.current) {
+      map.removeLayer(leafletBoundaryRef.current)
+      leafletBoundaryRef.current = null
+    }
+
+    if (boundaryPoints.length === 0) return
+
+    const latLngs = boundaryPoints.map((p) => [p.lat, p.lng])
+    const layers = []
+
+    layers.push(
+      ...latLngs.map((ll) =>
+        L.circleMarker(ll, {
+          radius: 5,
+          color: '#2D5A3D',
+          fillColor: '#2D5A3D',
+          fillOpacity: 1,
+          weight: 1.5,
+        }),
+      ),
+    )
+
+    if (boundaryPoints.length >= 3) {
+      layers.push(
+        L.polygon(latLngs, {
+          color: '#2D5A3D',
+          weight: 2,
+          fillColor: '#2D5A3D',
+          fillOpacity: 0.14,
+          dashArray: '6 4',
+        }),
+      )
+    } else {
+      layers.push(
+        L.polyline(latLngs, {
+          color: '#2D5A3D',
+          weight: 2,
+          dashArray: '6 4',
+        }),
+      )
+    }
+
+    const group = L.layerGroup(layers).addTo(map)
+    leafletBoundaryRef.current = group
+
+    const bounds = L.latLngBounds(latLngs)
+    map.fitBounds(bounds.pad(0.35), { animate: false })
+  }, [boundaryPoints])
+
+  // Detect GPS location.
   const detectLocation = () => {
     if (!navigator.geolocation) {
       toast('Geolocation not supported', '')
@@ -92,20 +169,51 @@ export default function Setup({ onBack, onCreate }) {
         setDetecting(false)
       },
       () => setDetecting(false),
-      { enableHighAccuracy: true, timeout: 12000 }
+      { enableHighAccuracy: true, timeout: 12000 },
     )
   }
 
-  // ── Submit ────────────────────────────────────────────────────
+  const undoPoint = () => {
+    setBoundaryPoints((prev) => prev.slice(0, -1))
+  }
+
+  const clearBoundary = () => {
+    setBoundaryPoints([])
+  }
+
+  // Submit.
   const handleSubmit = () => {
     if (!form.name.trim()) {
       toast(t.nameRequired, '')
       return
     }
+
+    const coords = form.coords.trim() || inferCoordsFromBoundary(boundaryPoints)
+    const areaFromBoundary = boundaryMetrics
+      ? String(Math.round(boundaryMetrics.areaM2))
+      : ''
+
+    const resolvedType = form.type || t.projectTypes[0]
+    const resolvedClimate = form.climate || t.climates[0]
+    const typeKey = Math.max(0, t.projectTypes.indexOf(resolvedType))
+    const climateKey = Math.max(0, t.climates.indexOf(resolvedClimate))
+
     const project = createProject({
       ...form,
-      type: form.type || t.projectTypes[0],
-      climate: form.climate || t.climates[0],
+      language: lang,
+      coords,
+      area: form.area || areaFromBoundary,
+      type: resolvedType,
+      climate: resolvedClimate,
+      typeKey,
+      climateKey,
+      siteBoundary: boundaryToGeoJSONPolygon(boundaryPoints),
+      boundaryMetrics: boundaryMetrics
+        ? {
+            areaM2: Math.round(boundaryMetrics.areaM2),
+            perimeterM: Math.round(boundaryMetrics.perimeterM),
+          }
+        : null,
     })
     onCreate(project.id)
   }
@@ -208,12 +316,42 @@ export default function Setup({ onBack, onCreate }) {
           <div
             ref={miniMapRef}
             style={{
-              height: 200,
+              height: 220,
               borderRadius: 12,
               overflow: 'hidden',
               border: '1px solid var(--warm-grey)',
             }}
           />
+          <div className="boundary-tools">
+            <p className="boundary-help">{boundaryCopy.help}</p>
+            <div className="boundary-stats">
+              <span>{boundaryCopy.points}: {boundaryPoints.length}</span>
+              <span>
+                {boundaryCopy.area}: {boundaryMetrics ? `${Math.round(boundaryMetrics.areaM2)} m2` : '—'}
+              </span>
+              <span>
+                {boundaryCopy.perimeter}: {boundaryMetrics ? `${Math.round(boundaryMetrics.perimeterM)} m` : '—'}
+              </span>
+            </div>
+            <div className="boundary-actions">
+              <button
+                className="btn-secondary"
+                onClick={undoPoint}
+                disabled={boundaryPoints.length === 0}
+                type="button"
+              >
+                {boundaryCopy.undo}
+              </button>
+              <button
+                className="btn-secondary"
+                onClick={clearBoundary}
+                disabled={boundaryPoints.length === 0}
+                type="button"
+              >
+                {boundaryCopy.clear}
+              </button>
+            </div>
+          </div>
 
           {/* Actions */}
           <div className="form-actions">

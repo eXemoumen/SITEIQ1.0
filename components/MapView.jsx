@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react'
+﻿import { useEffect, useRef } from 'react'
 import { useLang } from '../context/LangContext.jsx'
+import { boundaryFromGeoJSONPolygon } from '../utils/geo.js'
 
 const TILES = {
   base: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -8,23 +9,34 @@ const TILES = {
   topo: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
 }
 
-export default function MapView({ lat, lng, pathPoints, notes, userCoords }) {
+export default function MapView({
+  lat,
+  lng,
+  siteBoundary,
+  pathPoints = [],
+  notes = [],
+  userCoords,
+}) {
   const { t } = useLang()
   const containerRef = useRef(null)
   const mapRef = useRef(null)
   const tileRef = useRef(null)
   const userMarkerRef = useRef(null)
   const pathRef = useRef(null)
+  const boundaryRef = useRef(null)
   const addedNoteIdsRef = useRef(new Set())
   const activeLayerRef = useRef('base')
 
-  // ── Init map once ────────────────────────────────────────────
+  // Init map once.
   useEffect(() => {
     if (!containerRef.current) return
-    if (mapRef.current) return // already initialized
+    if (mapRef.current) return
 
     const L = window.L
-    if (!L) { console.error('Leaflet not loaded'); return }
+    if (!L) {
+      console.error('Leaflet not loaded')
+      return
+    }
 
     const centerLat = lat ?? 36.37
     const centerLng = lng ?? 6.61
@@ -36,13 +48,53 @@ export default function MapView({ lat, lng, pathPoints, notes, userCoords }) {
     })
 
     L.control.zoom({ position: 'bottomleft' }).addTo(m)
+    tileRef.current = L.tileLayer(TILES.base, {
+      maxZoom: 20,
+      attribution: '© OSM',
+    }).addTo(m)
 
-    tileRef.current = L.tileLayer(TILES.base, { maxZoom: 20, attribution: '© OSM' }).addTo(m)
+    mapRef.current = m
 
-    // Site boundary polygon
+    return () => {
+      m.remove()
+      mapRef.current = null
+      tileRef.current = null
+      userMarkerRef.current = null
+      pathRef.current = null
+      boundaryRef.current = null
+      addedNoteIdsRef.current = new Set()
+    }
+  }, [])
+
+  // Draw persisted site boundary, fallback to a small square around center.
+  useEffect(() => {
+    const L = window.L
+    const map = mapRef.current
+    if (!L || !map) return
+
+    if (boundaryRef.current) {
+      map.removeLayer(boundaryRef.current)
+      boundaryRef.current = null
+    }
+
+    const points = boundaryFromGeoJSONPolygon(siteBoundary)
+    if (points.length >= 3) {
+      const latLngs = points.map((p) => [p.lat, p.lng])
+      boundaryRef.current = L.polygon(latLngs, {
+        color: '#2D5A3D',
+        weight: 2,
+        fillColor: '#2D5A3D',
+        fillOpacity: 0.07,
+        dashArray: '6 4',
+      }).addTo(map)
+
+      map.fitBounds(boundaryRef.current.getBounds().pad(0.2), { animate: false })
+      return
+    }
+
     if (lat != null && lng != null) {
       const d = 0.0007
-      L.polygon(
+      boundaryRef.current = L.polygon(
         [
           [lat + d, lng - d],
           [lat + d, lng + d],
@@ -55,28 +107,17 @@ export default function MapView({ lat, lng, pathPoints, notes, userCoords }) {
           fillColor: '#2D5A3D',
           fillOpacity: 0.07,
           dashArray: '6 4',
-        }
-      ).addTo(m)
+        },
+      ).addTo(map)
     }
+  }, [siteBoundary, lat, lng])
 
-    mapRef.current = m
-
-    return () => {
-      m.remove()
-      mapRef.current = null
-      tileRef.current = null
-      userMarkerRef.current = null
-      pathRef.current = null
-      addedNoteIdsRef.current = new Set()
-    }
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // ── Update user position marker ───────────────────────────────
+  // Update user position marker.
   useEffect(() => {
     const L = window.L
     if (!L || !mapRef.current || !userCoords) return
 
-    const { lat: ulat, lng: ulng } = userCoords
+    const { lat: userLat, lng: userLng } = userCoords
     const icon = L.divIcon({
       className: '',
       html: '<div style="width:14px;height:14px;border-radius:50%;background:#2D5A3D;border:3px solid white;box-shadow:0 2px 8px rgba(0,0,0,0.35)"></div>',
@@ -85,22 +126,22 @@ export default function MapView({ lat, lng, pathPoints, notes, userCoords }) {
     })
 
     if (userMarkerRef.current) {
-      userMarkerRef.current.setLatLng([ulat, ulng])
+      userMarkerRef.current.setLatLng([userLat, userLng])
     } else {
-      userMarkerRef.current = L.marker([ulat, ulng], { icon }).addTo(mapRef.current)
+      userMarkerRef.current = L.marker([userLat, userLng], { icon }).addTo(mapRef.current)
     }
   }, [userCoords])
 
-  // ── Draw / extend path polyline ──────────────────────────────
+  // Draw / extend path polyline.
   useEffect(() => {
     const L = window.L
     if (!L || !mapRef.current || pathPoints.length < 2) return
 
-    const latlngs = pathPoints.map((p) => [p.lat, p.lng])
+    const latLngs = pathPoints.map((p) => [p.lat, p.lng])
     if (pathRef.current) {
-      pathRef.current.setLatLngs(latlngs)
+      pathRef.current.setLatLngs(latLngs)
     } else {
-      pathRef.current = L.polyline(latlngs, {
+      pathRef.current = L.polyline(latLngs, {
         color: '#2D5A3D',
         weight: 2.5,
         opacity: 0.65,
@@ -109,10 +150,10 @@ export default function MapView({ lat, lng, pathPoints, notes, userCoords }) {
     }
   }, [pathPoints])
 
-  // ── Add new note markers (only unseen ones) ──────────────────
+  // Add note markers once each.
   useEffect(() => {
     const L = window.L
-    if (!L || !mapRef.current || !notes.length) return
+    if (!L || !mapRef.current || notes.length === 0) return
 
     notes.forEach((n) => {
       if (!n.coords || addedNoteIdsRef.current.has(n.id)) return
@@ -121,8 +162,8 @@ export default function MapView({ lat, lng, pathPoints, notes, userCoords }) {
       const color = n.type?.includes('⚠️')
         ? '#C0392B'
         : n.type?.includes('📸')
-        ? '#B8962E'
-        : '#2D5A3D'
+          ? '#B8962E'
+          : '#2D5A3D'
 
       const icon = L.divIcon({
         className: '',
@@ -137,11 +178,12 @@ export default function MapView({ lat, lng, pathPoints, notes, userCoords }) {
     })
   }, [notes])
 
-  // ── Layer switcher ───────────────────────────────────────────
+  // Layer switcher.
   const switchLayer = (type) => {
     const L = window.L
     if (!L || !mapRef.current) return
     if (type === activeLayerRef.current) return
+
     if (tileRef.current) mapRef.current.removeLayer(tileRef.current)
     tileRef.current = L.tileLayer(TILES[type] || TILES.base, {
       maxZoom: 20,
